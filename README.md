@@ -8,10 +8,11 @@ Fast iterable JSON parser.
 
 Documentation is available at [docs.rs/jiter](https://docs.rs/jiter).
 
-jiter has three interfaces:
+jiter has four interfaces:
 
 - `JsonValue` an enum representing JSON data
 - `Jiter` an iterator over JSON data
+- `JsonLinesSplitter` and `JsonLinesBuffer`, which split a stream of byte chunks into newline-delimited JSON lines without holding the whole input
 - `PythonParse` which parses a JSON string into a Python object
 
 ## JsonValue Example

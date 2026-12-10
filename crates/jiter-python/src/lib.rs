@@ -19,7 +19,10 @@ pub fn get_jiter_version() -> &'static str {
 mod jiter_python {
     use pyo3::prelude::*;
 
-    use jiter::{FloatMode, LosslessFloat, PartialMode, PythonParse, StringCacheMode, map_json_error};
+    use jiter::{
+        FloatMode, JsonLinesReader, LosslessFloat, PartialMode, PythonParse, StringCacheMode, iter_json_lines,
+        map_json_error,
+    };
 
     use super::get_jiter_version;
 
@@ -71,6 +74,8 @@ mod jiter_python {
     fn init_jiter_python(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m.add("__version__", get_jiter_version())?;
         m.add_class::<LosslessFloat>()?;
+        m.add_class::<JsonLinesReader>()?;
+        m.add_function(wrap_pyfunction!(iter_json_lines, m)?)?;
         Ok(())
     }
 }

@@ -8,9 +8,11 @@
 //!
 //! Documentation is available at [docs.rs/jiter](https://docs.rs/jiter).
 //!
-//! jiter has three interfaces:
+//! jiter has four interfaces:
 //! * [`JsonValue`] an enum representing JSON data
 //! * [`Jiter`] an iterator over JSON data
+//! * [`JsonLinesSplitter`] and [`JsonLinesBuffer`], which split a stream of byte chunks into
+//!   newline-delimited JSON lines without holding the whole input
 //! * [`PythonParse`] which parses a JSON string into a Python object
 //!
 //! ## JsonValue Example
@@ -150,6 +152,9 @@
 
 mod errors;
 mod jiter;
+mod json_lines;
+#[cfg(feature = "python")]
+mod json_lines_python;
 mod number_decoder;
 mod parse;
 #[cfg(feature = "python")]
@@ -166,10 +171,13 @@ mod value;
 
 pub use errors::{JiterError, JiterErrorType, JsonError, JsonErrorType, JsonResult, JsonType, LinePosition};
 pub use jiter::{Jiter, JiterResult};
+pub use json_lines::{JsonLinesBuffer, JsonLinesSplitter};
 pub use number_decoder::{NumberAny, NumberFloat, NumberInt};
 pub use parse::Peek;
 pub use value::{JsonArray, JsonObject, JsonValue, JsonValueScratch};
 
+#[cfg(feature = "python")]
+pub use json_lines_python::{JsonLinesReader, iter_json_lines};
 #[cfg(feature = "python")]
 pub use py_lossless_float::{FloatMode, LosslessFloat};
 #[cfg(feature = "python")]

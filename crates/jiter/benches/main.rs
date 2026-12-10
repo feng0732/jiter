@@ -7,7 +7,7 @@ use std::hint::black_box;
 use std::io::Read;
 use std::path::Path;
 
-use jiter::{Jiter, JsonValue, JsonValueScratch, PartialMode, Peek};
+use jiter::{Jiter, JsonLinesBuffer, JsonValue, JsonValueScratch, PartialMode, Peek};
 use serde_json::Value;
 
 /// serde_json is the local comparison baseline; CodSpeed tracks jiter's own history, so the serde
@@ -430,8 +430,55 @@ fn x100_serde_iter(c: &mut Criterion) {
     serde_str("./benches/x100.json", c);
 }
 
+/// Build one JSON Lines document whose lines are the elements of the `short_numbers` array, then
+/// compare consuming it in 64 KiB chunks against parsing it as one array.
+///
+/// The line stream is the streaming interface the task adds; the array is the one-shot scheme it
+/// replaces. Both carry the same values and parse each with [`JsonValue::parse`], so the numbers
+/// are comparable.
+fn json_lines_buffer_64k(c: &mut Criterion) {
+    let json = read_file("./benches/short_numbers.json");
+    let elements: Vec<&str> = json
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .split(',')
+        .map(str::trim)
+        .collect();
+    let mut lines = Vec::with_capacity(elements.len() * 8 + 2);
+    for element in &elements {
+        lines.extend_from_slice(element.as_bytes());
+        lines.push(b'\n');
+    }
+    let lines = black_box(lines);
+    let array = black_box(json.trim().as_bytes());
+
+    c.bench_function("json_lines_buffer_64k", |bench| {
+        bench.iter(|| {
+            let mut buffer = JsonLinesBuffer::new();
+            for chunk in lines.chunks(64 * 1024) {
+                buffer.push(chunk);
+                while let Some((_number, line)) = buffer.next_line() {
+                    let _ = JsonValue::parse(line, false);
+                }
+            }
+            while let Some((_number, line)) = buffer.finish() {
+                let _ = JsonValue::parse(line, false);
+            }
+        });
+    });
+
+    c.bench_function("json_lines_array", |bench| {
+        bench.iter(|| {
+            let value = JsonValue::parse(array, false).unwrap();
+            black_box(value);
+        });
+    });
+}
+
 criterion_group!(
     benches,
+    json_lines_buffer_64k,
     big_jiter_iter,
     big_jiter_skip,
     big_jiter_value,

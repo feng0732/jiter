@@ -462,6 +462,7 @@ dependencies = [
  "bitvec",
  "codspeed-criterion-compat",
  "lexical-parse-float",
+ "memchr",
  "num-bigint",
  "num-traits",
  "paste",

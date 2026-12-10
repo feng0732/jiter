@@ -114,3 +114,38 @@ try:
 except ValueError as e:
     print(f'Error: {e}')
 ```
+
+### Streaming JSON Lines
+
+For [JSON Lines](https://jsonlines.org/) (also called newline-delimited JSON or NDJSON), `JsonLinesReader`
+consumes the input in arbitrary chunks and returns one value per line, with that value's line number.
+Only the line currently being parsed is held in memory, so a stream of ordinary records and a single
+multi-megabyte record both stay bounded — unlike splitting the whole input and parsing each piece.
+
+```python
+import jiter
+
+reader = jiter.JsonLinesReader()
+for chunk in chunks_of_bytes:  # any sizes, including empty
+    reader.feed(chunk)
+    while (line := reader.next_value()) is not None:
+        line_number, value = line
+        print(line_number, value)
+# once the input has ended, flush a final line that had no trailing newline
+if (line := reader.finish()) is not None:
+    print(*line)
+
+# or hand it an iterable of chunks and iterate the values
+reader = jiter.JsonLinesReader()
+for line_number, value in reader.iter_chunks(iter([b'{"a": 1}\n', b'{"b": 2}\n'])):
+    print(line_number, value)
+
+# or, in one call, for any iterable of chunks
+for line_number, value in jiter.iter_json_lines(iter([b'{"a": 1}\n', b'{"b": 2}\n'])):
+    print(line_number, value)
+```
+
+Line numbers count from the start of the whole input, and blank lines are skipped but still counted, so a
+value's number is the line it came from. Use `skip_empty_lines=False` to be given blank lines and reject
+them yourself, and `reset()` to reuse a reader for a new stream. A line that is not valid JSON raises
+`ValueError` naming its line.
