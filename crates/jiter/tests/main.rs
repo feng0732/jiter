@@ -1975,6 +1975,127 @@ fn test_value_partial_object() {
 }
 
 #[test]
+fn test_partial_container_number() {
+    // in an unfinished container a number only ends at a delimiter, so its last digit alone could
+    // still be followed by more digits, a fraction or an exponent
+    for mode in [PartialMode::On, PartialMode::TrailingStrings] {
+        for (input, expected) in [
+            (r#"{"x":12"#, "{}"),
+            (r#"{"x":12.5"#, "{}"),
+            ("[true,-3e2", "[true]"),
+            (r#"{"x":[17"#, r#"{"x":[]}"#),
+            ("[1.25 ", "[1.25]"),
+            ("[1.25,", "[1.25]"),
+            ("[1.25]", "[1.25]"),
+            ("[1", "[]"),
+            ("[-1", "[]"),
+            ("12", "12"),
+            ("-3.5e2", "-3.5e2"),
+        ] {
+            let expected = JsonValue::parse(expected.as_bytes(), false).unwrap();
+            let borrowed = JsonValue::parse_with_config(input.as_bytes(), false, mode).unwrap();
+            let owned = JsonValue::parse_owned(input.as_bytes(), false, mode).unwrap();
+            assert_eq!(borrowed, expected, "{input}");
+            assert_eq!(owned, expected, "{input}");
+        }
+        // a number that does end in a delimiter is unaffected
+        let JsonValue::Array(items) = JsonValue::parse_with_config(b"[1, 2.5, 3]", false, mode).unwrap() else {
+            panic!("expected array")
+        };
+        assert_eq!(*items, [JsonValue::Int(1), JsonValue::Float(2.5), JsonValue::Int(3)]);
+        let JsonValue::Array(items) = JsonValue::parse_with_config(b"[-Infinity, 1]", true, mode).unwrap() else {
+            panic!("expected array")
+        };
+        assert_eq!(items.as_ref()[0], JsonValue::Float(f64::NEG_INFINITY));
+    }
+}
+
+/// Every prefix of a numeric document must snapshot to a value no later prefix changes: a
+/// truncated number may be missing, but one that is present must be final.
+#[test]
+fn test_partial_number_prefixes_are_stable() {
+    fn is_prefix_of(earlier: &JsonValue, later: &JsonValue) -> bool {
+        fn check(earlier: &JsonValue, later: &JsonValue, allow_last_string_growth: bool) -> bool {
+            match (earlier, later) {
+                (JsonValue::Array(a), JsonValue::Array(b)) => {
+                    let last = a.len().saturating_sub(1);
+                    b.len() >= a.len()
+                        && a.iter().zip(b.iter()).enumerate().all(|(i, (a, b))| {
+                            let grows = allow_last_string_growth
+                                && i == last
+                                && match (a, b) {
+                                    (JsonValue::Str(a), JsonValue::Str(b)) => b.starts_with(a.as_ref()),
+                                    _ => false,
+                                };
+                            grows || check(a, b, allow_last_string_growth)
+                        })
+                }
+                (JsonValue::Object(a), JsonValue::Object(b)) => {
+                    let last = a.len().saturating_sub(1);
+                    b.len() >= a.len()
+                        && a.iter().zip(b.iter()).enumerate().all(|(i, ((ak, av), (bk, bv)))| {
+                            ak == bk
+                                && ((allow_last_string_growth
+                                    && i == last
+                                    && matches!((av, bv), (JsonValue::Str(a), JsonValue::Str(b)) if b.starts_with(a.as_ref())))
+                                    || check(av, bv, allow_last_string_growth))
+                        })
+                }
+                _ => earlier == later,
+            }
+        }
+        check(earlier, later, true)
+    }
+
+    let documents: [&[u8]; 8] = [
+        b"[1, 2, 3]",
+        b"[1, 2.5, 3]",
+        b"[-1, -2.5, 3]",
+        b"[1e5, 2.5e-3, 3]",
+        b"[-0.5, 7e-8]",
+        br#"{"a": 1, "b": 2.5, "c": -3}"#,
+        b"[1234567890123456789012345, 6]",
+        br#"[1, "a", 2]"#,
+    ];
+    for mode in [PartialMode::On, PartialMode::TrailingStrings] {
+        for document in documents {
+            // without `num-bigint` the integer beyond `i64` is out of range, which is not about
+            // partial parsing, so skip that document rather than assert on it
+            let Ok(snapshots) = (1..=document.len())
+                .map(|cut| JsonValue::parse_owned(&document[..cut], false, mode))
+                .collect::<Result<Vec<_>, _>>()
+            else {
+                continue;
+            };
+            for (i, earlier) in snapshots.iter().enumerate() {
+                for later in &snapshots[i + 1..] {
+                    assert!(
+                        is_prefix_of(earlier, later),
+                        "{mode:?} {:?}: cut {} gave {earlier:?}, which a later cut changed to {later:?}",
+                        String::from_utf8_lossy(document),
+                        i + 1
+                    );
+                }
+            }
+            // once the input is complete, both partial modes agree with strict parsing
+            let strict = JsonValue::parse(document, false).unwrap();
+            assert_eq!(
+                &JsonValue::parse_with_config(document, false, mode).unwrap(),
+                &strict,
+                "{mode:?} {:?}",
+                String::from_utf8_lossy(document)
+            );
+            assert_eq!(
+                &JsonValue::parse_owned(document, false, mode).unwrap(),
+                &strict,
+                "{mode:?} {:?}",
+                String::from_utf8_lossy(document)
+            );
+        }
+    }
+}
+
+#[test]
 fn test_partial_pass1() {
     let json = read_file("./benches/pass1.json");
     let json_bytes = json.as_bytes();

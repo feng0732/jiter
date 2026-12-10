@@ -215,6 +215,20 @@ impl<'j> Parser<'j> {
         Ok(output)
     }
 
+    /// In partial mode, a number at the end of an unfinished array or object is only known to be
+    /// complete once a delimiter follows it: another byte could still turn `12` into `123`, `12.5`
+    /// or `12e5`. A number that runs to the end of the input is therefore reported as unfinished,
+    /// where partial parsing drops the value instead of returning one that a later chunk would
+    /// change. Numbers ending in anything but a digit (`-Infinity`, `NaN`) cannot be extended.
+    #[inline]
+    pub fn check_partial_number_end(&self) -> JsonResult<()> {
+        if self.index == self.data.len() && self.data.last().is_some_and(u8::is_ascii_digit) {
+            json_err!(EofWhileParsingValue, self.index)
+        } else {
+            Ok(())
+        }
+    }
+
     /// private method to get an object key, then consume the colon which should follow
     fn object_key<'t, D: AbstractStringDecoder<'t, 'j>>(&mut self, tape: &'t mut Tape) -> JsonResult<D::Output>
     where

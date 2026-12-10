@@ -31,10 +31,11 @@ def from_json(
             - True / 'all' - cache all strings
             - 'keys' - cache only object keys
             - False / 'none' - cache nothing
-        partial_mode: How to handle incomplete strings:
+        partial_mode: How to handle incomplete JSON:
             - False / 'off' - raise an exception if the input is incomplete
-            - True / 'on' - allow incomplete JSON but discard the last string if it is incomplete
-            - 'trailing-strings' - allow incomplete JSON, and include the last incomplete string in the output
+            - True / 'on' - allow incomplete JSON and discard an incomplete trailing string. In an unfinished
+              array or object, omit a trailing number until a delimiter or whitespace follows it.
+            - 'trailing-strings' - same as 'on', also returning an incomplete trailing string
         catch_duplicate_keys: if True, raise an exception if objects contain the same key multiple times
         float_mode: How to return floats: as a `float`, `Decimal` or `LosslessFloat`
 
@@ -94,6 +95,12 @@ print(result)  # Output: {'name': 'John', 'age': 30}
 result = jiter.from_json(partial_json, partial_mode='trailing-strings')
 print(result)  # Output: {'name': 'John', 'age': 30, 'city': 'New Yor'}
 ```
+
+In an unfinished array or object, partial parsing waits for a delimiter after a number. For
+example, `b'{"value":1'`, `b'{"value":1.'` and `b'{"value":1.5'` all give `{}`. A space, comma or
+closing bracket after `1.5` confirms the number, so `b'{"value":1.5 '` gives `{'value': 1.5}`. This
+keeps the value seen for a prefix of a document unchanged as more of it arrives. A number can still
+be parsed at the end of the input when it is not inside an unfinished array or object, e.g. `12`.
 
 ### Catching Duplicate Keys
 

@@ -86,6 +86,73 @@ def test_extracted_value_error():
         jiter.from_json(b'xx')
 
 
+@pytest.mark.parametrize('mode', ['on', 'trailing-strings'])
+@pytest.mark.parametrize('float_mode', ['float', 'decimal', 'lossless-float'])
+def test_partial_container_number(mode, float_mode):
+    def parse(data):
+        return jiter.from_json(data, partial_mode=mode, float_mode=float_mode)
+
+    for token in (b'1', b'1.', b'1.0', b'1e', b'1e-', b'1e-2', b'-17'):
+        assert parse(b'{"x":' + token) == {}
+        assert parse(b'[true,' + token) == [True]
+    assert parse(b'{"x":[100') == {'x': []}
+    assert parse(b'12') == 12
+    assert float(parse(b'[-Infinity')[0]) == -inf
+    for rest in (b' ', b',', b']'):
+        (value,) = parse(b'[1.25' + rest)
+        assert str(value) == '1.25'
+
+
+def test_partial_number_prefixes_are_stable():
+    """Every prefix must snapshot to a value no later prefix changes."""
+
+    def is_prefix(earlier, later):
+        """Trailing-strings may extend the last array element or object member's own string."""
+        if isinstance(earlier, list):
+            last = len(earlier) - 1
+            return len(later) >= len(earlier) and all(
+                (i == last and isinstance(a, str) and isinstance(b, str) and b.startswith(a))
+                or is_prefix(a, b)
+                for i, (a, b) in enumerate(zip(earlier, later))
+            )
+        if isinstance(earlier, dict):
+            last = len(earlier) - 1
+            return len(later) >= len(earlier) and all(
+                key in later
+                and (
+                    (i == last and isinstance(a, str) and isinstance(later[key], str) and later[key].startswith(a))
+                    or is_prefix(a, later[key])
+                )
+                for i, (key, a) in enumerate(earlier.items())
+            )
+        return earlier == later
+
+    documents = [
+        b'[1, 2, 3]',
+        b'[1, 2.5, 3]',
+        b'[-1, -2.5, 3]',
+        b'[1e5, 2.5e-3, 3]',
+        b'{"a": 1, "b": 2.5, "c": -3}',
+        b'[1234567890123456789012345, 6]',
+        b'[-Infinity, 1]',
+        b'[true, -3e2]',
+    ]
+    for mode in ['on', 'trailing-strings']:
+        for document in documents:
+            snapshots = [
+                jiter.from_json(document[:cut], partial_mode=mode)
+                for cut in range(1, len(document) + 1)
+            ]
+            for i, earlier in enumerate(snapshots):
+                for later in snapshots[i + 1:]:
+                    assert is_prefix(earlier, later), (
+                        f'{mode} {document!r}: cut {i + 1} gave {earlier!r}, '
+                        f'which a later cut changed to {later!r}'
+                    )
+            # the complete input parses as in strict mode, with either partial mode
+            assert jiter.from_json(document, partial_mode=mode) == jiter.from_json(document)
+
+
 def test_partial_array():
     json = b'["string", true, null, 1, "foo'
 
