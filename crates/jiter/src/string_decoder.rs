@@ -127,6 +127,12 @@ where
                 // SAFETY: `ascii_only` tracks whether the decoded string contains only ASCII.
                 Ok((unsafe { StringOutput::data(s, ascii_only) }, index + 1))
             }
+            (StringChunk::PartialEnd, ascii_only, index) => {
+                // the string is truncated at the end of the data, there is no closing quote to consume
+                let s = to_str(&data[start..index], ascii_only, start, allow_partial)?;
+                // SAFETY: `ascii_only` tracks whether the decoded string contains only ASCII.
+                Ok((unsafe { StringOutput::data(s, ascii_only) }, index))
+            }
             (StringChunk::Backslash, ascii_only, index) => {
                 decode_to_tape(data, index, tape, start, ascii_only, allow_partial)
             }
@@ -197,6 +203,13 @@ fn decode_to_tape<'t, 'j>(
                 // SAFETY: `ascii_only` tracks whether the decoded string contains only ASCII.
                 return Ok((unsafe { StringOutput::tape(s, ascii_only) }, index));
             }
+            (StringChunk::PartialEnd, ascii_only, new_index) => {
+                // the string is truncated at the end of the data, there is no closing quote to consume
+                tape.extend_from_slice(&data[index..new_index]);
+                let s = to_str(tape, ascii_only, start, allow_partial)?;
+                // SAFETY: `ascii_only` tracks whether the decoded string contains only ASCII.
+                return Ok((unsafe { StringOutput::tape(s, ascii_only) }, new_index));
+            }
             (StringChunk::Backslash, ascii_only_new, index_new) => {
                 ascii_only = ascii_only_new;
                 chunk_start = index;
@@ -208,6 +221,10 @@ fn decode_to_tape<'t, 'j>(
 
 pub(crate) enum StringChunk {
     StringEnd,
+    /// The end of the data was reached before the closing quote while `allow_partial` is set;
+    /// unlike `StringEnd` there is no closing quote to consume, so the returned index is
+    /// the end of the data, not the position of a quote.
+    PartialEnd,
     Backslash,
 }
 
@@ -309,21 +326,38 @@ where
                     let r = start..index;
                     return Ok((r, index + 1));
                 }
+                (StringChunk::PartialEnd, _, index) => {
+                    // the string is truncated at the end of the data, there is no closing quote
+                    let r = start..index;
+                    return Ok((r, index));
+                }
                 (StringChunk::Backslash, _, index) => index,
             };
+            // `index` is the position of the backslash
+            let escape_start = index;
             index += 1;
             if let Some(next_inner) = data.get(index) {
                 match next_inner {
                     // these escapes are easy to validate
                     b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' => (),
-                    b'u' => {
-                        let (_, new_index) = parse_escape(data, index)?;
-                        index = new_index;
-                    }
+                    b'u' => match parse_escape(data, index) {
+                        Ok((_, new_index)) => index = new_index,
+                        Err(e) => {
+                            if allow_partial && e.error_type == JsonErrorType::EofWhileParsingString {
+                                // truncated `\u...` escape: the partial string ends before the backslash
+                                return Ok((start..escape_start, e.index));
+                            }
+                            return Err(e);
+                        }
+                    },
                     _ => return json_err!(InvalidEscape, index),
                 }
                 index += 1;
             } else {
+                if allow_partial {
+                    // truncated escape at the end of the data: the partial string ends before the backslash
+                    return Ok((start..escape_start, index));
+                }
                 return json_err!(EofWhileParsingString, index);
             }
         }

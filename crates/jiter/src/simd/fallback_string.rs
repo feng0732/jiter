@@ -22,7 +22,7 @@ pub(crate) fn decode_string_chunk(
         index += 1;
     }
     if allow_partial {
-        Ok((StringChunk::StringEnd, ascii_only, index))
+        Ok((StringChunk::PartialEnd, ascii_only, index))
     } else {
         json_err!(EofWhileParsingString, index)
     }

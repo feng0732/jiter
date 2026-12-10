@@ -1820,6 +1820,152 @@ fn jiter_partial_string_escape() {
 }
 
 #[test]
+fn jiter_partial_string_bytes() {
+    // `next_bytes` must behave like `next_str` on truncated input: a truncated escape
+    // sequence ends the partial string rather than erroring
+    let mut jiter = Jiter::new(br#""foo\"#).with_allow_partial_strings();
+    assert_eq!(jiter.next_bytes().unwrap(), b"foo");
+
+    let mut jiter = Jiter::new(br#""foo\u"#).with_allow_partial_strings();
+    assert_eq!(jiter.next_bytes().unwrap(), b"foo");
+
+    let mut jiter = Jiter::new(br#""foo\u12"#).with_allow_partial_strings();
+    assert_eq!(jiter.next_bytes().unwrap(), b"foo");
+
+    // a complete escape is included in the partial string
+    let mut jiter = Jiter::new(br#""foo\u1234"#).with_allow_partial_strings();
+    assert_eq!(jiter.next_bytes().unwrap(), b"foo\\u1234");
+
+    // without partial strings a truncated escape is still an error
+    let mut jiter = Jiter::new(br#""foo\"#);
+    let e = jiter.next_bytes().unwrap_err();
+    assert_eq!(
+        e.error_type,
+        JiterErrorType::JsonError(JsonErrorType::EofWhileParsingString)
+    );
+}
+
+#[test]
+fn jiter_partial_string_no_index_overshoot() {
+    // after a partial string the parser index must stay within the data, so
+    // `current_index` and `slice_to_current` are always safe to use
+    let json = r#""a\nb 中文 💩""#;
+    let bytes = json.as_bytes();
+    for cut in 1..bytes.len() {
+        let data = &bytes[..cut];
+
+        let mut jiter = Jiter::new(data).with_allow_partial_strings();
+        if jiter.next_str().is_ok() {
+            assert!(jiter.current_index() <= data.len(), "next_str cut={cut}");
+            let _ = jiter.slice_to_current(0);
+        }
+
+        let mut jiter = Jiter::new(data).with_allow_partial_strings();
+        if jiter.next_bytes().is_ok() {
+            assert!(jiter.current_index() <= data.len(), "next_bytes cut={cut}");
+            let _ = jiter.slice_to_current(0);
+        }
+
+        let mut jiter = Jiter::new(data).with_allow_partial_strings();
+        if jiter.next_value().is_ok() {
+            assert!(jiter.current_index() <= data.len(), "next_value cut={cut}");
+        }
+
+        let mut jiter = Jiter::new(data).with_allow_partial_strings();
+        if jiter.next_skip().is_ok() {
+            assert!(jiter.current_index() <= data.len(), "next_skip cut={cut}");
+        }
+    }
+}
+
+#[test]
+fn jiter_partial_string_all_interfaces_all_cuts() {
+    // truncating strings containing escapes, unicode and multi-byte characters at every
+    // byte position must never panic, and partial results must be prefixes of the
+    // one-shot result
+    let cases = [
+        r#""hello""#,
+        r#""foo\nbar""#,
+        r#""foo\"bar\tx""#,
+        r#""é中💩""#,
+        r#""aé中💩z\\z""#,
+        r#"["a\nb", "中文", "x\"yz", 1, true]"#,
+        r#"{"k\n": "v中", "a": "💩", "b": [1, 2.5]}"#,
+    ];
+    for json in cases {
+        let bytes = json.as_bytes();
+        let one_shot = JsonValue::parse(bytes, false).unwrap();
+
+        for cut in 1..bytes.len() {
+            let data = &bytes[..cut];
+
+            // every read interface must return a result or an error, never panic
+            let mut jiter = Jiter::new(data).with_allow_partial_strings();
+            let _ = jiter.next_str();
+            let mut jiter = Jiter::new(data).with_allow_partial_strings();
+            let _ = jiter.next_bytes();
+            let mut jiter = Jiter::new(data).with_allow_partial_strings();
+            let _ = jiter.next_value();
+            let mut jiter = Jiter::new(data).with_allow_partial_strings();
+            let _ = jiter.next_value_owned();
+            let mut jiter = Jiter::new(data).with_allow_partial_strings();
+            let _ = jiter.next_skip();
+            let mut jiter = Jiter::new(data).with_allow_partial_strings();
+            let _ = jiter.next_object();
+            let mut jiter = Jiter::new(data).with_allow_partial_strings();
+            let _ = jiter.next_object_bytes();
+            let mut jiter = Jiter::new(data).with_allow_partial_strings();
+            let _ = jiter.next_array();
+
+            // partial mode value parsing must not panic either
+            let _ = JsonValue::parse_with_config(data, false, PartialMode::On);
+            let _ = JsonValue::parse_with_config(data, false, PartialMode::TrailingStrings);
+
+            // a partial top-level string is a prefix of the one-shot string
+            if let JsonValue::Str(full) = &one_shot {
+                let mut jiter = Jiter::new(data).with_allow_partial_strings();
+                if let Ok(partial) = jiter.next_str() {
+                    assert!(
+                        full.as_ref().starts_with(partial),
+                        "next_str cut={cut} of {json}: {partial:?}"
+                    );
+                }
+            }
+        }
+
+        // once all input has arrived, partial mode produces the one-shot value
+        for mode in [PartialMode::On, PartialMode::TrailingStrings] {
+            let value = JsonValue::parse_with_config(bytes, false, mode).unwrap();
+            assert_eq!(value, one_shot, "final value mismatch for {json}");
+        }
+    }
+}
+
+#[test]
+fn jiter_incremental_feeding_matches_one_shot() {
+    // simulate incremental parsing: feed the input byte-by-byte and in arbitrary chunks,
+    // parsing each available prefix in partial mode; the value parsed once the input is
+    // complete must equal one-shot parsing, and no intermediate step may panic
+    let json = r#"{"key": "va\nl中💩", "list": ["aé", "\n", 1, 2.5, null, true], "n": -12.5e2}"#;
+    let bytes = json.as_bytes();
+    let one_shot = JsonValue::parse(bytes, false).unwrap();
+
+    for chunk_size in [1, 2, 3, 7, 64] {
+        let mut received = 0;
+        while received < bytes.len() {
+            let end = (received + chunk_size).min(bytes.len());
+            let available = &bytes[..end];
+            // incomplete input: partial value or a clear error, never a panic
+            let _ = JsonValue::parse_with_config(available, false, PartialMode::TrailingStrings);
+            received = end;
+        }
+        // complete input: identical to one-shot parsing
+        let value = JsonValue::parse_with_config(bytes, false, PartialMode::TrailingStrings).unwrap();
+        assert_eq!(value, one_shot, "chunk_size={chunk_size}");
+    }
+}
+
+#[test]
 fn test_unicode_roundtrip() {
     // '"中文"'
     let json_bytes = b"\"\\u4e2d\\u6587\"";
